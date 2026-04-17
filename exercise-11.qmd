@@ -1,0 +1,186 @@
+---
+title: "exercise-11"
+author: "Sai Tokmurzina"
+format: html
+editor: visual
+---
+
+# **Preliminaries**
+
+First, I load the {tidyverse} package to access its read_tsv() function so I can load my TXT dataset, which I call **d**.
+
+```{r}
+library(tidyverse)
+f <- "https://raw.githubusercontent.com/difiore/ada-datasets/main/Mammal_lifehistories_v2.txt"
+d <- read_tsv(f, col_names = TRUE)
+
+# eda
+library(skimr)
+skim(d)
+```
+
+"order", "family", "Genus" and "species" variables are categorical. All the rest 10 variables are numeric.
+
+# Step 1
+
+I replace all values of -999 with NA because -999 is the authors’ code for missing data. I use square bracket indexing d\[d == -999\] to find every cell in the data frame that equals -999 and assign NA to those cells. This prevents missing values from being analyzed as real measurements.
+
+```{r}
+d[d == -999] <- NA
+```
+
+# Step 2
+
+Here, I remove the variables **litter size** and **refs**. I use select() to remove columns from the data frame. The minus sign inside select() tells R to drop those columns. Next, rename() is used to change column names without changing the data inside them. names(d) helps me to see how these columns were renamed.
+
+```{r}
+d <- d |>
+  select(-`litter size`, -refs) |>
+  rename(`maxlife(mo)` = `max. life(mo)`,
+         `weanmass(g)` = `wean mass(g)`)
+names(d)
+
+```
+
+# Step 3
+
+Next, mutate() and across() are implemented to modify columns and to apply the same function across many columns, respectively. I use where(is.numeric) to tell R to select only numeric variables to then apply log() to each of those columns. Thus, I log transform all numeric variables.
+
+```{r}
+d <- d |>
+  mutate(across(where(is.numeric), log))
+d
+```
+
+# Step 4
+
+I use lm() to fit a linear model 6 times. In each model, the response variable is one life history trait and the predictor is **mass(g)**. I set na.action = na.exclude so R keeps the original row alignment and returns residual vectors with NA inserted where data are missing. I use resid() to extract residuals from each model. I then use mutate() to add these residuals to the data frame as new variables.
+
+```{r}
+m1 <- lm(`gestation(mo)` ~ `mass(g)`, data = d, na.action = na.exclude)
+m2 <- lm(`weaning(mo)` ~ `mass(g)`, data = d, na.action = na.exclude)
+m3 <- lm(`AFR(mo)` ~ `mass(g)`, data = d, na.action = na.exclude)
+m4 <- lm(`maxlife(mo)` ~ `mass(g)`, data = d, na.action = na.exclude)
+m5 <- lm(`newborn(g)` ~ `mass(g)`, data = d, na.action = na.exclude)
+m6 <- lm(`weanmass(g)` ~ `mass(g)`, data = d, na.action = na.exclude)
+
+d <- d |>
+  mutate(relGest = resid(m1),
+         relWean = resid(m2),
+         relAFR = resid(m3),
+         relLife = resid(m4),
+         relNewbornMass = resid(m5),
+         relWeaningMass = resid(m6))
+
+```
+
+# Step 5
+
+I use boxplots to compare (i) residual lifespan (**relLife**), (ii) newborn mass (**relNewbornMass**) and (iii) weaning mass (**relWeaningMass**) across mammalian orders (**order**). I use ggplot() to start the plot, aes() to map **order** to the x-axis and residuals to the y-axis and geom_boxplot() to draw boxplots for each order. I use theme() and element_text() to rotate the x-axis labels so they are easier to read. The warning tells me that many rows are removed because of missing data.
+
+```{r}
+
+p1 <- d |>
+  ggplot(aes(x = order, y = relLife)) +
+  geom_boxplot() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+        
+p1
+
+p2 <- d |>
+  ggplot(aes(x = order, y = relNewbornMass)) +
+  geom_boxplot() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+p2
+
+p3 <- d |>
+  ggplot(aes(x = order, y = relWeaningMass)) +
+  geom_boxplot() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+p3
+```
+
+**Primates** have the highest residual lifespan. **Perissodactyla** has the highest residual newborn mass and residual weeaning mass. I treat these results as suggestive because so many observations are missing.
+
+# Step 6
+
+I load {MuMIn}, {AICcmodavg}, {MASS} packages for model selection and drop_na() missing values in selected variables listed in **drop_na** variable.
+
+```{r}
+library(MuMIn)
+library(AICcmodavg)
+library(MASS)
+
+drop_na <- c("maxlife(mo)", "AFR(mo)", "gestation(mo)", "newborn(g)", "weaning(mo)",
+               "weanmass(g)", "litters/year", "mass(g)")
+d <- d |>
+  drop_na(all_of(drop_na))
+
+```
+
+## Maxlife(mo) model
+
+I fit a linear model, with **maxlife(mo)** as a response and **gestation(mo), newborn(g), weaning(mo), weanmass(g), itters/year** and **mass(g)** as predictors. I set na.action = na.fail because dredge() requires complete data in the global model. dredge() is used to fit all possible subsets of the predictor set and rank them by AIC. Additionally, I get a subset of top models whose AIC deltas are \<=4. Finally, I calculate model averages for models with delta \<= 4. confint() is helpful to get confidence intervals for the averaged models. I use plot() to visualize the boxplots.
+
+```{r}
+m7 <- lm(
+  data = d,
+  `maxlife(mo)` ~ `gestation(mo)` + `newborn(g)` + `weaning(mo)` +
+    `weanmass(g)` + `litters/year` + `mass(g)`,
+  na.action = na.fail
+)
+
+(mods7 <- dredge(m7))
+mods7[1, ] # best model
+
+# delta AIC <= 4
+(mods7_top <- subset(mods7, delta <= 4))
+nrow(mods7_top)
+
+# model avg and CIs
+mods7.avg <- summary(model.avg(mods7, subset = delta <= 4, fit = TRUE))
+mods7.avg$msTable
+confint(mods7.avg)
+
+(p4 <- plot(mods7.avg, full = TRUE))
+```
+
+For the **maxlife(mo)** response variable, best model overall based on AICc includes **gestation(mo), litters/year, mass(g), weaning(mo)**.
+
+-   There are 5 models with delta AIC \<= 4.
+
+-   **gestation(mo), litters/year and weaning(mo)** appear in all top models.
+
+## AFR(mo) model
+
+I fit a linear model, with **AFR(mo)** as a response and same **gestation(mo), newborn(g), weaning(mo), weanmass(g), litters/year** and **mass(g)** as predictors. I set na.action = na.fail because dredge() requires complete data in the global model. dredge() is used to fit all possible subsets of the predictor set and rank them by AIC. Additionally, I get a subset of top models whose AIC deltas are \<=4. Finally, I calculate model averages for models with delta \<= 4. confint() is helpful to get confidence intervals for the averaged models. I use plot() to visualize the boxplots.
+
+```{r}
+
+m8 <- lm(
+  data = d,
+  `AFR(mo)` ~ `gestation(mo)` + `newborn(g)` + `weaning(mo)` +
+    `weanmass(g)` + `litters/year` + `mass(g)`,
+  na.action = na.fail
+)
+
+(mods8 <- dredge(m8))
+mods8[1, ] # best model
+
+# delta AIC <= 4
+(mods8_top <- subset(mods8, delta <= 4))
+nrow(mods8_top)
+
+# model avg and CIs
+mods8.avg <- summary(model.avg(mods8, subset = delta <= 4, fit = TRUE))
+mods8.avg$msTable
+confint(mods8.avg)
+
+(p5 <- plot(mods8.avg, full = TRUE))
+```
+
+For **AFR(mo) model**, I find that the best model based on AIC also includes **gestation(mo), litters/year, mass(g) and weaning(mo).**
+
+-   I find 10 models with delta AIC \<= 4.
+
+-   The variables that appear in all of these top models are **gestation(mo) and litters/year.**
